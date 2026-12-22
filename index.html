@@ -36,7 +36,9 @@
   .go:disabled { opacity: .6; cursor: wait; }
   input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .hint { font-size: .875rem; color: var(--muted); margin: 10px 2px 0; }
-  #status { margin: 28px 0 8px; color: var(--muted); }
+  .results-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 28px 0 8px; }
+  #status { margin: 0; color: var(--muted); }
+  .sort { display: flex; gap: 10px; align-items: center; font-size: .9rem; color: var(--muted); }
   #status.error { color: var(--err); }
   ol { list-style: none; padding: 0; margin: 0; }
   li.item { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; margin-bottom: 12px; }
@@ -57,8 +59,9 @@
              background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; }
   .library h2 { font: 600 1.2rem/1.35 var(--serif); margin: 0 0 10px; }
   .library label { display: flex; gap: 10px; align-items: center; font-size: .9rem; color: var(--muted); }
-  .library select { flex: 1; min-width: 0; padding: 8px 10px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
-  .library select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .library select { flex: 1; min-width: 0; }
+  select { padding: 8px 10px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .lib-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
   .lib-actions .go { flex: 1 0 100%; padding: 9px 16px; }
   .library button:disabled { opacity: .5; cursor: not-allowed; }
@@ -89,7 +92,17 @@
   </form>
   <p class="hint">DOI links like https://doi.org/10.1038/nature14539 work too.</p>
 
-  <p id="status" role="status" aria-live="polite"></p>
+  <div class="results-bar">
+    <p id="status" role="status" aria-live="polite"></p>
+    <label class="sort" id="sort-label" hidden>Sort by
+      <select id="sort">
+        <option value="match">Best match</option>
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+        <option value="cited">Most cited</option>
+      </select>
+    </label>
+  </div>
   <ol id="results"></ol>
 </main>
 
@@ -401,6 +414,27 @@
     libHeading.focus();
   };
 
+  // Sorting reorders the matches already on the page; Crossref's own order is "match".
+  var sortEl = document.getElementById("sort");
+  var sortLabel = document.getElementById("sort-label");
+  var matches = [];
+
+  function sorted(works) {
+    var by = sortEl.value;
+    if (by === "match") return works;
+    function value(w) {
+      var n = by === "cited" ? w["is-referenced-by-count"] : yearOf(w);
+      return typeof n === "number" ? n : null;
+    }
+    return works.slice().sort(function (a, b) {
+      var x = value(a), y = value(b);
+      if (x === null || y === null) return (x === null) - (y === null);
+      return by === "oldest" ? x - y : y - x;
+    });
+  }
+
+  sortEl.onchange = function () { render(sorted(matches)); };
+
   function render(works) {
     list.textContent = "";
     libButtons = [];
@@ -475,6 +509,7 @@
     var q = input.value.trim();
     if (!q) return;
     list.textContent = "";
+    sortLabel.hidden = true;
     btn.disabled = true;
     setStatus("Searching…");
 
@@ -491,12 +526,14 @@
                 "&filter=type:journal-article&select=DOI,title,author,container-title,issued,volume,issue,page,abstract,type,is-referenced-by-count")
         .then(function (j) {
           var items = (j && j.message && j.message.items) || [];
-          return { works: items, msg: items.length ? "Top " + items.length + " matches, best first." : "No journal articles matched that title. Try fewer or different words." };
+          return { works: items, msg: items.length ? "Top " + items.length + " matches." : "No journal articles matched that title. Try fewer or different words." };
         });
     }
 
     req.then(function (r) {
-      render(r.works);
+      matches = r.works;
+      sortLabel.hidden = matches.length < 2;
+      render(sorted(matches));
       setStatus(r.msg, !r.works.length);
     }).catch(function (err) {
       setStatus("Search failed: " + err.message + ". Check your connection and try again.", true);

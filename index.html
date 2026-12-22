@@ -103,19 +103,55 @@
     return d && d["date-parts"] && d["date-parts"][0] && d["date-parts"][0][0] || "n.d.";
   }
 
+  // Crossref text can contain markup and entities. DOMParser documents are inert:
+  // scripts and event handlers in them never run and images never load.
+  function plainText(s) {
+    var doc = new DOMParser().parseFromString(String(s || ""), "text/html");
+    return doc.body.textContent.replace(/\s+/g, " ").trim();
+  }
+
+  function apaNames(people) {
+    var names = (people || []).map(function (p) {
+      if (!p.family) return p.name || p.given || "";
+      return [p.family, initials(p.given), p.suffix].filter(Boolean).join(", ");
+    }).filter(Boolean);
+    if (names.length > 20) return names.slice(0, 19).join(", ") + ", … " + names[names.length - 1];
+    if (names.length < 2) return names.join("");
+    return names.slice(0, -1).join(", ") + ", & " + names[names.length - 1];
+  }
+
+  function sentence(s) {
+    return /[.?!]$/.test(s) ? s : s + ".";
+  }
+
   function citationOf(w) {
-    var t = (w.title && w.title[0]) || "Untitled";
-    var j = (w["container-title"] && w["container-title"][0]) || "";
-    var vol = w.volume ? ", " + w.volume : "";
-    var iss = w.issue ? "(" + w.issue + ")" : "";
-    var pg = w.page ? ", " + w.page : "";
-    return authorsOf(w) + " (" + yearOf(w) + "). " + t + ". " + j + vol + iss + pg + ". https://doi.org/" + w.DOI;
+    var title = sentence(plainText(w.title && w.title[0]) || "Untitled");
+    var container = plainText(w["container-title"] && w["container-title"][0]);
+    var publisher = plainText(w.publisher);
+    var pages = w.page ? w.page.replace(/\s*[-–]+\s*/g, "–") : "";
+    var kind = bibKind(w);
+    var names = apaNames(w.author);
+    var year = "(" + yearOf(w) + ").";
+    var parts = names ? [sentence(names), year, title] : [title, year];
+
+    if (kind.type === "article") {
+      var issue = w.issue ? "(" + w.issue + ")" : "";
+      var numbers = (w.volume || "") + issue;
+      var source = [container, numbers, pages].filter(Boolean).join(", ");
+      if (source) parts.push(sentence(source));
+    } else {
+      if (kind.container && container) {
+        parts.push(sentence("In " + container + (pages ? " (pp. " + pages + ")" : "")));
+      }
+      if (publisher) parts.push(sentence(publisher));
+    }
+    return parts.join(" ") + " https://doi.org/" + w.DOI;
   }
 
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   function initials(given) {
-    return (given || "").split(/\s+/).filter(Boolean).map(function (part) {
+    return (given || "").replace(/\.(?=[^\s.-])/g, ". ").split(/\s+/).filter(Boolean).map(function (part) {
       return part.split("-").map(function (p) {
         var c = p.replace(/[^\p{L}]/gu, "").charAt(0);
         return c ? c.toUpperCase() + "." : "";
@@ -123,8 +159,30 @@
     }).filter(Boolean).join(" ");
   }
 
+  // Plain text with the characters LaTeX treats specially escaped.
   function clean(s) {
-    return String(s || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().replace(/&/g, "\&");
+    return plainText(s).replace(/\\?([&%#])/g, "\\$1");
+  }
+
+  // BibTeX entry type for a Crossref type, and the fields that hold the
+  // containing work and the publisher.
+  function bibKind(w) {
+    switch (w.type) {
+      case "proceedings-article":
+        return { type: "inproceedings", container: "booktitle", publisher: "publisher" };
+      case "book-chapter": case "book-section": case "book-part": case "reference-entry":
+        return { type: "incollection", container: "booktitle", publisher: "publisher" };
+      case "book": case "monograph": case "edited-book": case "reference-book":
+        return { type: "book", publisher: "publisher" };
+      case "dissertation":
+        return { type: "phdthesis", publisher: "school" };
+      case "report":
+        return { type: "techreport", publisher: "institution" };
+      case "journal-article": case undefined:
+        return { type: "article", container: "journal" };
+      default:
+        return { type: "misc", publisher: "publisher" };
+    }
   }
 
   function bibtexOf(w) {
@@ -134,6 +192,7 @@
         .toLowerCase().replace(/[^a-z]/g, "");
     }).filter(Boolean);
     var year = yearOf(w);
+    if (keyParts.length > 3) keyParts = [keyParts[0], "et_al"];
     var key = (keyParts.length ? keyParts.join("_") : "unknown") + "_" + year;
 
     var authorField = people.map(function (p) {
@@ -145,18 +204,20 @@
     }).filter(Boolean).join(" and ");
 
     var d = w.issued && w.issued["date-parts"] && w.issued["date-parts"][0] || [];
+    var kind = bibKind(w);
     var fields = [];
     fields.push("title={" + clean(w.title && w.title[0]) + "}");
     if (w.volume) fields.push("volume={" + clean(w.volume) + "}");
     fields.push("DOI={" + w.DOI + "}");
     if (w.issue) fields.push("number={" + clean(w.issue) + "}");
     var j = w["container-title"] && w["container-title"][0];
-    if (j) fields.push("journal={{" + clean(j) + "}}");
+    if (j && kind.container) fields.push(kind.container + "={{" + clean(j) + "}}");
+    if (w.publisher && kind.publisher) fields.push(kind.publisher + "={{" + clean(w.publisher) + "}}");
     if (authorField) fields.push("author={" + authorField + "}");
     if (d[0]) fields.push("year={" + d[0] + "}");
     if (d[1] && MONTHS[d[1] - 1]) fields.push("month={" + MONTHS[d[1] - 1] + "}");
-    if (w.page) fields.push("pages={" + clean(w.page).replace(/\s*-+\s*/g, "–") + "}");
-    return "@article{" + key + ", " + fields.join(", ") + " }";
+    if (w.page) fields.push("pages={" + clean(w.page).replace(/\s*[-–]+\s*/g, "--") + "}");
+    return "@" + kind.type + "{" + key + ", " + fields.join(", ") + " }";
   }
 
   function copy(text, button) {
@@ -219,9 +280,7 @@
       if (w.abstract) {
         var d = el("details");
         d.appendChild(el("summary", null, "Abstract"));
-        var tmp = document.createElement("div");
-        tmp.innerHTML = w.abstract.replace(/<(?!\/?(i|b|em|strong|sub|sup))[^>]*>/gi, "");
-        d.appendChild(el("p", "abstract", tmp.textContent));
+        d.appendChild(el("p", "abstract", plainText(w.abstract)));
         li.appendChild(d);
       }
       list.appendChild(li);
